@@ -7,6 +7,11 @@ const CRATE := Vector2i(18, 26)
 const COLUMN := Vector2i(5, 5)
 const MAP_SIZE := Vector2i(50, 29)
 const DOOR := preload("res://scenes/door.tscn")
+const BOLT := preload("res://scenes/mage_bolt.tscn")
+const SWING_DURATION := 0.19
+const SWING_ARC := 0.85
+const NOVA_DURATION := 0.18
+const NOVA_RADIUS := 96.0
 
 @onready var walls: TileMapLayer = $WallsAndProps
 @onready var floor_layer: TileMapLayer = $Floor
@@ -15,18 +20,32 @@ const DOOR := preload("res://scenes/door.tscn")
 @onready var exit_gate: Sprite2D = $Exit
 @onready var objective: Label = $HUD/Objective
 @onready var result: PanelContainer = $HUD/Result
-@onready var skeleton: CharacterBody2D = $Skeleton
+@onready var skeleton: CharacterBody2D = $Enemies/Skeleton
 @onready var sword: Sprite2D = $Player/Sword
 
 var has_seal := false
 var health := 3
-var skeleton_health := 2
+var nova_cooldown := 0.0
+var swing_angle := 0.0
+var swing_elapsed := SWING_DURATION
+var swing_hits: Array[Node] = []
+var blade := RectangleShape2D.new()
+var nova_elapsed := NOVA_DURATION
+var nova_origin := Vector2.ZERO
+var nova_feet := Vector2.ZERO
+var nova_hits: Array[Node] = []
+var wave := CircleShape2D.new()
 var attack_cooldown := 0.0
+var attack_buffer := 0.0
 var hurt_cooldown := 0.0
-var windup := 0.0
+
 
 
 func _ready() -> void:
+	blade.size = Vector2(12, 30)
+	for enemy in $Enemies.get_children():
+		enemy.struck_player.connect(take_damage)
+		enemy.cast_bolt.connect(spawn_bolt)
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	generate(rng)
@@ -72,17 +91,29 @@ func generate(rng: RandomNumberGenerator) -> void:
 	camera.reset_smoothing()
 	var seal_cell := Vector2i(rng.randi_range(43, 46), rng.randi_range(22, 25))
 	seal.global_position = walls.to_global(walls.map_to_local(seal_cell))
-	skeleton.global_position = seal.global_position + Vector2(-64, 0)
-	skeleton.show()
-	skeleton_health = 2
+	skeleton.reset_at(seal.global_position + Vector2(-64, 0))
+	$Enemies/Imp.reset_at(cell_center(Vector2i(9, middle + 4)))
+	$Enemies/Mage.reset_at(cell_center(Vector2i(25, 5)))
+	$Enemies/NorthernImp.reset_at(cell_center(Vector2i(39, middle - 3)))
+	$Potion.position = cell_center(Vector2i(24, middle + 5))
+	$Potion.show()
+	for bolt in $Bolts.get_children():
+		$Bolts.remove_child(bolt)
+		bolt.queue_free()
 	health = 3
 	attack_cooldown = 0.0
+	attack_buffer = 0.0
+	swing_elapsed = SWING_DURATION
+	nova_elapsed = NOVA_DURATION
+	swing_hits.clear()
+	nova_hits.clear()
 	hurt_cooldown = 0.0
-	windup = 0.0
-	skeleton.modulate = Color.WHITE
+	nova_cooldown = 0.0
+	player.dash_cooldown = 0.0
+	player.dash_time = 0.0
+	$HUD/Abilities.show()
 	exit_gate.region_rect.position.x = 32
 	sword.hide()
-	skeleton.collision_layer = 4
 	update_hearts()
 	exit_gate.global_position = walls.to_global(walls.map_to_local(Vector2i(5, 1)))
 	has_seal = false
@@ -101,7 +132,7 @@ func _physics_process(delta: float) -> void:
 		finish_run("Рыцарь пал в подземелье")
 		return
 	var near_seal := player.global_position.distance_to(seal.global_position) < 24
-	if not has_seal and near_seal and skeleton_health == 0:
+	if not has_seal and near_seal and skeleton.hp == 0:
 		has_seal = true
 		seal.hide()
 
@@ -116,7 +147,7 @@ func _physics_process(delta: float) -> void:
 		objective.text = "Ворота заперты. Печать в восточном крыле"
 	elif has_seal:
 		objective.text = "Печать у тебя. Иди к северным воротам"
-	elif skeleton_health > 0 and player.global_position.distance_to(skeleton.global_position) < 145.0:
+	elif skeleton.hp > 0 and player.global_position.distance_to(skeleton.global_position) < 145.0:
 		objective.text = "Печать охраняет скелет. Пробел — удар"
 	else:
 		objective.text = "Найди золотую печать в восточном крыле"
@@ -125,54 +156,136 @@ func _physics_process(delta: float) -> void:
 func update_combat(delta: float) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
+	nova_cooldown = maxf(0.0, nova_cooldown - delta)
+	var dash_label := cooldown_label(player.dash_cooldown)
+	var nova_label := cooldown_label(nova_cooldown)
+	$HUD/Abilities.text = "Shift · Рывок %s     Q · Вихрь %s" % [dash_label, nova_label]
 	player.sprite.modulate = Color.SALMON if hurt_cooldown > 0.65 else Color.WHITE
-	sword.visible = attack_cooldown > 0.21
-	var to_enemy := skeleton.global_position - player.global_position
-	var distance := to_enemy.length()
-	var clear_path := false
-	if skeleton_health > 0 and distance < 145.0:
-		var ray := PhysicsRayQueryParameters2D.create(player.global_position, skeleton.global_position, 1)
-		clear_path = get_world_2d().direct_space_state.intersect_ray(ray).is_empty()
+	if hurt_cooldown > 0.0:
+		player.sprite.modulate.a = 0.65 + 0.2 * cos(hurt_cooldown * 32.0)
+	if player.dash_time > 0.0:
+		player.sprite.modulate = Color.AQUAMARINE
 
-	if Input.is_action_pressed(&"attack") and attack_cooldown == 0.0:
-		var direction: Vector2 = player.facing
-		var input_direction := Input.get_vector(&"move_left", &"move_right", &"move_up", &"move_down")
-		if input_direction != Vector2.ZERO:
-			direction = input_direction
+	var nova := Input.is_action_just_pressed(&"nova") and nova_cooldown == 0.0
+	attack_buffer = maxf(0.0, attack_buffer - delta)
+	if Input.is_action_just_pressed(&"attack"):
+		attack_buffer = 0.1
+	var slash := attack_cooldown == 0.0 and (Input.is_action_pressed(&"attack") or attack_buffer > 0.0)
+	if nova:
+		nova_cooldown = 4.0
+		nova_elapsed = 0.0
+		nova_origin = player.hurtbox.global_position
+		nova_feet = player.global_position
+		nova_hits.clear()
+		show_embers()
+	if slash:
+		attack_buffer = 0.0
+		swing_angle = player.facing.angle()
+		swing_elapsed = 0.0
+		swing_hits.clear()
 		attack_cooldown = 0.35
-		sword.position = direction * 24.0 + Vector2(0, -12)
-		sword.rotation = direction.angle() + PI / 2.0
-		sword.show()
-		if clear_path and distance < 52.0 and direction.dot(to_enemy.normalized()) > 0.15:
-			skeleton_health -= 1
-			skeleton.visible = skeleton_health > 0
-			if skeleton_health == 0:
-				skeleton.collision_layer = 0
-			else:
-				skeleton.move_and_collide(to_enemy.normalized() * 12.0)
-				windup = 0.0
-				skeleton.modulate = Color.WHITE
-				return
-
-	if not clear_path or distance > 25.0:
-		windup = 0.0
-		skeleton.modulate = Color.WHITE
-	if not clear_path or skeleton_health == 0:
-		return
-	if distance > 25.0:
-		skeleton.get_node("Sprite").flip_h = to_enemy.x > 0.0
-		skeleton.velocity = -to_enemy.normalized() * 95.0
-		skeleton.move_and_slide()
-	elif hurt_cooldown == 0.0:
-		windup += delta
-		skeleton.modulate = Color.CORAL
-		if windup < 0.32:
-			return
-		windup = 0.0
-		skeleton.modulate = Color.WHITE
-		hurt_cooldown = 0.85
-		health -= 1
+	sword.visible = swing_elapsed < SWING_DURATION
+	if sword.visible:
+		update_swing(delta)
+	if nova_elapsed < NOVA_DURATION:
+		nova_elapsed = minf(nova_elapsed + delta, NOVA_DURATION)
+		wave.radius = NOVA_RADIUS * nova_elapsed / NOVA_DURATION
+		for enemy in $Enemies.get_children():
+			if enemy.hp == 0 or enemy in nova_hits:
+				continue
+			var target: CollisionShape2D = enemy.hurtbox
+			if wave.collide(Transform2D(0.0, nova_origin), target.shape, target.global_transform) and enemy.sees(nova_feet):
+				nova_hits.append(enemy)
+				enemy.hit(2, nova_feet.direction_to(enemy.global_position))
+	for enemy in $Enemies.get_children():
+		enemy.advance(player, delta)
+	update_bolts(delta)
+	if health > 0 and health < 3 and $Potion.visible and player.position.distance_to($Potion.position) < 24:
+		health += 1
+		$Potion.hide()
 		update_hearts()
+
+
+func cell_center(cell: Vector2i) -> Vector2:
+	return walls.to_global(walls.map_to_local(cell))
+
+
+func update_swing(delta: float) -> void:
+	var previous := swing_elapsed
+	swing_elapsed = minf(swing_elapsed + delta, SWING_DURATION)
+	var start := swing_angle + lerpf(-SWING_ARC, SWING_ARC, previous / SWING_DURATION)
+	var end := swing_angle + lerpf(-SWING_ARC, SWING_ARC, swing_elapsed / SWING_DURATION)
+	var steps := maxi(1, ceili((end - start) / 0.12))
+	for sample in range(steps + 1):
+		var angle := lerpf(start, end, float(sample) / steps)
+		sword.position = Vector2(0, -12) + Vector2.from_angle(angle) * 22.0
+		sword.rotation = angle + PI / 2.0
+		# The atlas is displayed at 2x. The blade shape already uses world pixels.
+		var strike := Transform2D(sword.global_rotation, sword.global_position)
+		for enemy in $Enemies.get_children():
+			if enemy.hp == 0 or enemy in swing_hits:
+				continue
+			var target: CollisionShape2D = enemy.hurtbox
+			if blade.collide(strike, target.shape, target.global_transform) and enemy.sees(player.global_position):
+				swing_hits.append(enemy)
+				enemy.hit(1, player.global_position.direction_to(enemy.global_position))
+
+
+func cooldown_label(seconds: float) -> String:
+	return "(%d с)" % ceili(seconds) if seconds > 0.0 else "✓"
+
+
+func take_damage() -> void:
+	if hurt_cooldown > 0.0 or player.dash_time > 0.0:
+		return
+	hurt_cooldown = 0.85
+	health = maxi(0, health - 1)
+	update_hearts()
+
+
+func ember_sprite() -> Sprite2D:
+	var ember := Sprite2D.new()
+	ember.texture = seal.texture
+	ember.region_enabled = true
+	ember.region_rect = Rect2(288, 384, 10, 9)
+	ember.modulate = Color.CORAL
+	ember.scale = Vector2(1.5, 1.5)
+	return ember
+
+
+func show_embers() -> void:
+	for index in 12:
+		var ember := ember_sprite()
+		add_child(ember)
+		ember.global_position = nova_origin
+		var end := ember.position + Vector2.from_angle(index * TAU / 12) * NOVA_RADIUS
+		var tween := ember.create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+		tween.tween_property(ember, "position", end, NOVA_DURATION)
+		tween.parallel().tween_property(ember, "modulate:a", 0.0, 0.24)
+		tween.tween_callback(ember.queue_free)
+
+
+func spawn_bolt(origin: Vector2, direction: Vector2) -> void:
+	var bolt := BOLT.instantiate() as ShapeCast2D
+	$Bolts.add_child(bolt)
+	bolt.global_position = origin
+	bolt.rotation = direction.angle()
+
+
+func update_bolts(delta: float) -> void:
+	for bolt: ShapeCast2D in $Bolts.get_children():
+		bolt.target_position = Vector2.RIGHT * 200.0 * delta
+		bolt.force_shapecast_update()
+		if not bolt.is_colliding():
+			bolt.global_position = bolt.to_global(bolt.target_position)
+			continue
+		var hit_player := true
+		for index in bolt.get_collision_count():
+			if bolt.get_collider(index) != player.hurtbox.get_parent():
+				hit_player = false
+		if hit_player:
+			take_damage()
+		bolt.queue_free()
 
 
 func update_hearts() -> void:
@@ -185,6 +298,7 @@ func finish_run(message: String) -> void:
 	player.get_node("Knight").play(&"idle")
 	sword.hide()
 	objective.hide()
+	$HUD/Abilities.hide()
 	%Title.text = message
 	result.show()
 	%Restart.grab_focus()

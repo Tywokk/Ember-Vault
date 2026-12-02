@@ -1,0 +1,19 @@
+[gd_scene format=3]
+
+[ext_resource type="Texture2D" path="res://assets/0x72/dungeon_tileset_ii/dungeon_tileset_ii.png" id="1"]
+
+[sub_resource type="CircleShape2D" id="Flame"]
+radius = 5.0
+
+[node name="MageBolt" type="ShapeCast2D"]
+enabled = false
+shape = SubResource("Flame")
+collision_mask = 9
+collide_with_areas = true
+
+[node name="Sprite" type="Sprite2D" parent="."]
+scale = Vector2(1.5, 1.5)
+region_enabled = true
+region_rect = Rect2(289, 385, 6, 7)
+texture = ExtResource("1")
+modulate = Color(1, 0.5, 0.31, 1)
