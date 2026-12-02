@@ -1,0 +1,52 @@
+[gd_scene load_steps=10 format=3]
+
+[ext_resource type="Script" path="res://scripts/player.gd" id="1"]
+[ext_resource type="Texture2D" path="res://assets/0x72/dungeon_tileset_ii/dungeon_tileset_ii.png" id="2"]
+
+[sub_resource type="AtlasTexture" id="Idle"]
+atlas = ExtResource("2")
+region = Rect2(128, 108, 16, 20)
+
+[sub_resource type="AtlasTexture" id="Step1"]
+atlas = ExtResource("2")
+region = Rect2(192, 107, 16, 20)
+
+[sub_resource type="AtlasTexture" id="Step2"]
+atlas = ExtResource("2")
+region = Rect2(208, 106, 16, 20)
+
+[sub_resource type="AtlasTexture" id="Step3"]
+atlas = ExtResource("2")
+region = Rect2(224, 106, 16, 21)
+
+[sub_resource type="AtlasTexture" id="Step4"]
+atlas = ExtResource("2")
+region = Rect2(240, 106, 16, 22)
+
+[sub_resource type="SpriteFrames" id="KnightFrames"]
+animations = [{
+"frames": [{"duration": 1.0, "texture": SubResource("Idle")}],
+"loop": true, "name": &"idle", "speed": 1.0
+}, {
+"frames": [{"duration": 1.0, "texture": SubResource("Step1")}, {"duration": 1.0, "texture": SubResource("Step2")}, {"duration": 1.0, "texture": SubResource("Step3")}, {"duration": 1.0, "texture": SubResource("Step4")}],
+"loop": true, "name": &"walk", "speed": 7.0
+}]
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_player"]
+radius = 10.0
+
+[node name="Player" type="CharacterBody2D"]
+texture_filter = 1
+motion_mode = 1
+collision_layer = 2
+script = ExtResource("1")
+
+[node name="Knight" type="AnimatedSprite2D" parent="."]
+position = Vector2(-16, -40)
+scale = Vector2(2, 2)
+sprite_frames = SubResource("KnightFrames")
+animation = &"idle"
+centered = false
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+shape = SubResource("CircleShape2D_player")
