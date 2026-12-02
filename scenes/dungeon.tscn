@@ -2,6 +2,10 @@
 
 [ext_resource type="PackedScene" path="res://scenes/vault.tscn" id="1"]
 [ext_resource type="Script" path="res://scripts/dungeon.gd" id="2"]
+[ext_resource type="Texture2D" path="res://assets/0x72/dungeon_tileset_ii/dungeon_tileset_ii.png" id="3"]
+
+[sub_resource type="CircleShape2D" id="SkeletonShape"]
+radius = 10.0
 
 [node name="Dungeon" instance=ExtResource("1")]
 script = ExtResource("2")
@@ -10,3 +14,108 @@ script = ExtResource("2")
 y_sort_enabled = true
 
 [node name="Camera2D" type="Camera2D" parent="Player"]
+
+[node name="Sword" type="Sprite2D" parent="Player"]
+visible = false
+texture = ExtResource("3")
+scale = Vector2(2, 2)
+region_enabled = true
+region_rect = Rect2(304, 8, 16, 18)
+
+[node name="Skeleton" type="CharacterBody2D" parent="."]
+collision_layer = 4
+collision_mask = 3
+motion_mode = 1
+
+[node name="Collision" type="CollisionShape2D" parent="Skeleton"]
+shape = SubResource("SkeletonShape")
+
+[node name="Sprite" type="Sprite2D" parent="Skeleton"]
+position = Vector2(0, -13)
+texture = ExtResource("3")
+scale = Vector2(2, 2)
+region_enabled = true
+region_rect = Rect2(368, 88, 16, 16)
+
+[node name="Seal" type="Sprite2D" parent="."]
+texture = ExtResource("3")
+scale = Vector2(2, 2)
+region_enabled = true
+region_rect = Rect2(288, 384, 10, 9)
+
+[node name="Exit" type="Sprite2D" parent="."]
+z_index = 1
+texture = ExtResource("3")
+scale = Vector2(2, 2)
+offset = Vector2(0, -8)
+region_enabled = true
+region_rect = Rect2(32, 240, 32, 32)
+
+[node name="HUD" type="CanvasLayer" parent="."]
+
+[node name="Objective" type="Label" parent="HUD"]
+offset_left = 16
+offset_top = 10
+theme_override_constants/outline_size = 5
+
+[node name="Health" type="Control" parent="HUD"]
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -112
+offset_right = -16
+offset_top = 10
+mouse_filter = 2
+texture_filter = 1
+
+[node name="First" type="Sprite2D" parent="HUD/Health"]
+position = Vector2(16, 16)
+scale = Vector2(2, 2)
+texture = ExtResource("3")
+region_enabled = true
+region_rect = Rect2(288, 368, 16, 16)
+
+[node name="Second" type="Sprite2D" parent="HUD/Health"]
+position = Vector2(48, 16)
+scale = Vector2(2, 2)
+texture = ExtResource("3")
+region_enabled = true
+region_rect = Rect2(288, 368, 16, 16)
+
+[node name="Third" type="Sprite2D" parent="HUD/Health"]
+position = Vector2(80, 16)
+scale = Vector2(2, 2)
+texture = ExtResource("3")
+region_enabled = true
+region_rect = Rect2(288, 368, 16, 16)
+
+[node name="Result" type="PanelContainer" parent="HUD"]
+visible = false
+anchors_preset = 8
+anchor_left = 0.5
+anchor_right = 0.5
+anchor_top = 0.5
+anchor_bottom = 0.5
+offset_left = -158
+offset_right = 158
+offset_top = -60
+offset_bottom = 60
+
+[node name="Margin" type="MarginContainer" parent="HUD/Result"]
+theme_override_constants/margin_left = 20
+theme_override_constants/margin_right = 20
+theme_override_constants/margin_top = 16
+theme_override_constants/margin_bottom = 16
+
+[node name="Content" type="VBoxContainer" parent="HUD/Result/Margin"]
+theme_override_constants/separation = 12
+
+[node name="Title" type="Label" parent="HUD/Result/Margin/Content"]
+unique_name_in_owner = true
+text = "Ты выбрался из хранилища!"
+horizontal_alignment = 1
+
+[node name="Restart" type="Button" parent="HUD/Result/Margin/Content"]
+unique_name_in_owner = true
+text = "Новый забег"
+
+[connection signal="pressed" from="HUD/Result/Margin/Content/Restart" to="." method="_restart"]
