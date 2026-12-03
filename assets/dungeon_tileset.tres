@@ -1,6 +1,6 @@
-[gd_resource type="TileSet" format=3]
+[gd_resource type="TileSet" format=3 uid="uid://cmmofwn1md780"]
 
-[ext_resource type="Texture2D" path="res://assets/0x72/dungeon_tileset_ii/dungeon_tileset_ii.png" id="1_xeojp"]
+[ext_resource type="Texture2D" uid="uid://bo5urh111apyn" path="res://assets/0x72/dungeon_tileset_ii/dungeon_tileset_ii.png" id="1_xeojp"]
 
 [sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_48nuj"]
 texture = ExtResource("1_xeojp")
@@ -21,11 +21,11 @@ texture = ExtResource("1_xeojp")
 4:1/0/y_sort_origin = 8
 4:1/0/physics_layer_0/polygon_0/points = PackedVector2Array(-8, -8, 8, -8, 8, 8, -8, 8)
 19:25/0 = 0
+19:25/0/y_sort_origin = 5
+19:25/0/physics_layer_0/polygon_0/points = PackedVector2Array(-6, -2, 6, -2, 6, 6, -6, 6)
 21:25/0 = 0
 21:25/0/y_sort_origin = 5
 21:25/0/physics_layer_0/polygon_0/points = PackedVector2Array(-6, -2, 6, -2, 6, 6, -6, 6)
-19:25/0/y_sort_origin = 5
-19:25/0/physics_layer_0/polygon_0/points = PackedVector2Array(-6, -2, 6, -2, 6, 6, -6, 6)
 18:26/0 = 0
 18:26/0/y_sort_origin = 5
 18:26/0/physics_layer_0/polygon_0/points = PackedVector2Array(-6, -2, 6, -2, 6, 6, -6, 6)

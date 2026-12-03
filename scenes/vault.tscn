@@ -1,4 +1,4 @@
-[gd_scene format=4]
+[gd_scene format=4 uid="uid://cw8nnvk70clk6"]
 
 [ext_resource type="TileSet" path="res://assets/dungeon_tileset.tres" id="1_tiles"]
 [ext_resource type="PackedScene" path="res://scenes/player.tscn" id="2_player"]
