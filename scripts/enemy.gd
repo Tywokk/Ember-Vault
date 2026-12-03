@@ -3,6 +3,7 @@ extends CharacterBody2D
 enum Kind { SKELETON, IMP, MAGE }
 
 signal struck_player
+signal defeated
 signal cast_bolt(origin: Vector2, direction: Vector2)
 
 @export var kind: Kind
@@ -45,6 +46,7 @@ func hit(damage: int, direction: Vector2) -> void:
 	if hp == 0:
 		hide()
 		collision_layer = 0
+		defeated.emit()
 	else:
 		move_and_collide(direction * 12.0)
 

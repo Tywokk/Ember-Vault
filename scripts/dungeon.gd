@@ -7,6 +7,24 @@ const CRATE := Vector2i(18, 26)
 const COLUMN := Vector2i(5, 5)
 const MAP_SIZE := Vector2i(50, 29)
 const DOOR := preload("res://scenes/door.tscn")
+const ENEMY := preload("res://scenes/enemy.tscn")
+const RELICS := ["Точильный камень · +1 к урону меча", "Искра горнила · вихрь каждые 2,5 с", "Сапоги гонца · рывок каждые 0,9 с", "Руна стали · на 25% короче пауза между ударами"]
+var rooms: Array[Rect2i] = []
+var relics: Array[int] = []
+var offers: Array[int] = []
+var kills := 0
+const FLOOR_NAMES := ["Старые казармы", "Зольные катакомбы", "Сердце горнила"]
+const FLOOR_TINTS := [Color("#f3efe5"), Color("#c4d8eb"), Color("#f4c4ab")]
+const SWING_SOUND := preload("res://assets/audio/swing.wav")
+const HIT_SOUND := preload("res://assets/audio/impact.wav")
+const HURT_SOUND := preload("res://assets/audio/hurt.wav")
+const NOVA_SOUND := preload("res://assets/audio/nova.wav")
+const CHIME := preload("res://assets/audio/chime.wav")
+const DASH_SOUND := preload("res://assets/audio/dash.wav")
+var depth := 1
+var sword_damage := 1
+var sword_delay := 0.35
+var nova_delay := 4.0
 const BOLT := preload("res://scenes/mage_bolt.tscn")
 const SWING_DURATION := 0.19
 const SWING_ARC := 0.85
@@ -43,15 +61,28 @@ var hurt_cooldown := 0.0
 
 func _ready() -> void:
 	blade.size = Vector2(12, 30)
+	player.dashed.connect(func(): play_sound(DASH_SOUND, -15))
+	var shimmer := seal.create_tween().set_loops()
+	shimmer.tween_property(seal, "modulate", Color(1.3, 1.15, 0.75), 0.65)
+	shimmer.tween_property(seal, "modulate", Color.WHITE, 0.65)
 	for enemy in $Enemies.get_children():
-		enemy.struck_player.connect(take_damage)
-		enemy.cast_bolt.connect(spawn_bolt)
+		connect_enemy(enemy)
+	%FirstRelic.pressed.connect(choose_relic.bind(0))
+	%SecondRelic.pressed.connect(choose_relic.bind(1))
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	generate(rng)
 
 
 func generate(rng: RandomNumberGenerator) -> void:
+	rooms.clear()
+	for extra in $Enemies.get_children():
+		if extra.is_in_group(&"room_enemy"):
+			$Enemies.remove_child(extra)
+			extra.queue_free()
+	floor_layer.modulate = FLOOR_TINTS[depth - 1]
+	walls.modulate = FLOOR_TINTS[depth - 1]
+	update_progress()
 	var interior := Rect2i(Vector2i.ZERO, MAP_SIZE).grow(-1)
 	walls.clear()
 	for door in $Doors.get_children():
@@ -97,10 +128,10 @@ func generate(rng: RandomNumberGenerator) -> void:
 	$Enemies/NorthernImp.reset_at(cell_center(Vector2i(39, middle - 3)))
 	$Potion.position = cell_center(Vector2i(24, middle + 5))
 	$Potion.show()
+	populate_rooms(rng)
 	for bolt in $Bolts.get_children():
 		$Bolts.remove_child(bolt)
 		bolt.queue_free()
-	health = 3
 	attack_cooldown = 0.0
 	attack_buffer = 0.0
 	swing_elapsed = SWING_DURATION
@@ -134,6 +165,8 @@ func _physics_process(delta: float) -> void:
 	var near_seal := player.global_position.distance_to(seal.global_position) < 24
 	if not has_seal and near_seal and skeleton.hp == 0:
 		has_seal = true
+		play_sound(CHIME, -12)
+		sparks(seal.global_position, Color.GOLD)
 		seal.hide()
 
 	var near_gate := player.global_position.distance_to(exit_gate.global_position) < 45
@@ -142,13 +175,17 @@ func _physics_process(delta: float) -> void:
 		if not Input.is_action_just_pressed(&"interact"):
 			return
 		exit_gate.region_rect.position.x = 80
-		finish_run("Ты выбрался из хранилища!")
+		play_sound(CHIME, -9)
+		if depth == FLOOR_NAMES.size():
+			finish_run("Ты выбрался из хранилища!")
+		else:
+			offer_relics()
 	elif near_gate:
 		objective.text = "Ворота заперты. Печать в восточном крыле"
 	elif has_seal:
 		objective.text = "Печать у тебя. Иди к северным воротам"
 	elif skeleton.hp > 0 and player.global_position.distance_to(skeleton.global_position) < 145.0:
-		objective.text = "Печать охраняет скелет. Пробел — удар"
+		objective.text = "Печать охраняет скелет. ЛКМ — удар"
 	else:
 		objective.text = "Найди золотую печать в восточном крыле"
 
@@ -172,18 +209,20 @@ func update_combat(delta: float) -> void:
 		attack_buffer = 0.1
 	var slash := attack_cooldown == 0.0 and (Input.is_action_pressed(&"attack") or attack_buffer > 0.0)
 	if nova:
-		nova_cooldown = 4.0
+		play_sound(NOVA_SOUND, -10)
+		nova_cooldown = nova_delay
 		nova_elapsed = 0.0
 		nova_origin = player.hurtbox.global_position
 		nova_feet = player.global_position
 		nova_hits.clear()
 		show_embers()
 	if slash:
+		play_sound(SWING_SOUND, -17)
 		attack_buffer = 0.0
 		swing_angle = player.facing.angle()
 		swing_elapsed = 0.0
 		swing_hits.clear()
-		attack_cooldown = 0.35
+		attack_cooldown = sword_delay
 	sword.visible = swing_elapsed < SWING_DURATION
 	if sword.visible:
 		update_swing(delta)
@@ -202,6 +241,8 @@ func update_combat(delta: float) -> void:
 	update_bolts(delta)
 	if health > 0 and health < 3 and $Potion.visible and player.position.distance_to($Potion.position) < 24:
 		health += 1
+		play_sound(CHIME, -13)
+		sparks(player.hurtbox.global_position, Color.PALE_GREEN)
 		$Potion.hide()
 		update_hearts()
 
@@ -228,7 +269,9 @@ func update_swing(delta: float) -> void:
 			var target: CollisionShape2D = enemy.hurtbox
 			if blade.collide(strike, target.shape, target.global_transform) and enemy.sees(player.global_position):
 				swing_hits.append(enemy)
-				enemy.hit(1, player.global_position.direction_to(enemy.global_position))
+				play_sound(HIT_SOUND, -12)
+				sparks(target.global_position, Color.WHEAT)
+				enemy.hit(sword_damage, player.global_position.direction_to(enemy.global_position))
 
 
 func cooldown_label(seconds: float) -> String:
@@ -240,6 +283,8 @@ func take_damage() -> void:
 		return
 	hurt_cooldown = 0.85
 	health = maxi(0, health - 1)
+	play_sound(HURT_SOUND, -9)
+	sparks(player.hurtbox.global_position, Color.SALMON)
 	update_hearts()
 
 
@@ -251,6 +296,31 @@ func ember_sprite() -> Sprite2D:
 	ember.modulate = Color.CORAL
 	ember.scale = Vector2(1.5, 1.5)
 	return ember
+
+
+func play_sound(stream: AudioStream, volume: float) -> void:
+	var sound := AudioStreamPlayer.new()
+	sound.process_mode = Node.PROCESS_MODE_ALWAYS
+	sound.stream = stream
+	sound.volume_db = volume
+	add_child(sound)
+	sound.finished.connect(sound.queue_free)
+	sound.play()
+
+
+func sparks(point: Vector2, tint: Color) -> void:
+	for i in 5:
+		var spark := ember_sprite()
+		add_child(spark)
+		spark.global_position = point
+		spark.z_index = 2
+		spark.modulate = tint
+		spark.scale = Vector2.ONE * 0.8
+		var offset := Vector2.from_angle(i * TAU / 5 + randf_range(-0.3, 0.3)) * randf_range(10, 24)
+		var tween := spark.create_tween().set_parallel()
+		tween.tween_property(spark, "position", spark.position + offset, 0.16).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tween.tween_property(spark, "modulate:a", 0.0, 0.2)
+		tween.chain().tween_callback(spark.queue_free)
 
 
 func show_embers() -> void:
@@ -299,7 +369,7 @@ func finish_run(message: String) -> void:
 	sword.hide()
 	objective.hide()
 	$HUD/Abilities.hide()
-	%Title.text = message
+	%Title.text = "%s\nЭтаж %d из %d   ·   Побеждено врагов: %d" % [message, depth, FLOOR_NAMES.size(), kills]
 	result.show()
 	%Restart.grab_focus()
 
@@ -316,6 +386,7 @@ func build_row(interior: Rect2i, top: int, bottom: int, rng: RandomNumberGenerat
 	boundaries.append(interior.end.x)
 
 	for right: int in boundaries:
+		rooms.append(Rect2i(left, top, right - left, bottom - top))
 		var prop_cell := Vector2i(rng.randi_range(left + 2, right - 3), top + 2)
 		var props := [CRATE, COLUMN, CHEST]
 		walls.set_cell(prop_cell, 0, props[rng.randi_range(0, props.size() - 1)])
@@ -325,3 +396,84 @@ func build_row(interior: Rect2i, top: int, bottom: int, rng: RandomNumberGenerat
 				if y != opening and y != opening + 1:
 					walls.set_cell(Vector2i(right, y), 0, WALL)
 		left = right + 1
+
+
+func connect_enemy(enemy: CharacterBody2D) -> void:
+	enemy.struck_player.connect(take_damage)
+	enemy.cast_bolt.connect(spawn_bolt)
+	enemy.defeated.connect(on_enemy_defeated)
+
+
+func populate_rooms(rng: RandomNumberGenerator) -> void:
+	for room in rooms:
+		var candidates: Array[Vector2i] = []
+		for y in range(room.position.y + 2, room.end.y - 2):
+			for x in range(room.position.x + 2, room.end.x - 2):
+				var cell := Vector2i(x, y)
+				var point := cell_center(cell)
+				if walls.get_cell_source_id(cell) == -1 and point.distance_to(player.global_position) > 250 and point.distance_to($Potion.position) > 48 and point.distance_to(seal.position) > 64:
+					candidates.append(cell)
+		var count := 2 if depth == 1 else rng.randi_range(depth, depth + 1)
+		var has_mage := false
+		for resident in $Enemies.get_children():
+			if room.has_point(walls.local_to_map(walls.to_local(resident.position))):
+				count -= 1
+				has_mage = has_mage or resident.kind == 2
+		while count > 0 and not candidates.is_empty():
+			var point := cell_center(candidates.pop_at(rng.randi_range(0, candidates.size() - 1)))
+			var crowded := false
+			for other in $Enemies.get_children():
+				if point.distance_to(other.position) < 90:
+					crowded = true
+					break
+			if crowded:
+				continue
+			var enemy := ENEMY.instantiate()
+			enemy.kind = rng.randi_range(0, 1 if has_mage or depth == 1 else 2)
+			has_mage = has_mage or enemy.kind == 2
+			$Enemies.add_child(enemy)
+			enemy.add_to_group(&"room_enemy")
+			connect_enemy(enemy)
+			enemy.reset_at(point)
+			count -= 1
+
+
+func on_enemy_defeated() -> void:
+	kills += 1
+
+
+func update_progress() -> void:
+	%Progress.text = "%d/%d   ·   %s   ·   Реликвии: %d" % [depth, FLOOR_NAMES.size(), FLOOR_NAMES[depth - 1], relics.size()]
+
+
+func offer_relics() -> void:
+	%RewardHeading.text = "Этаж %d пройден" % depth
+	offers.clear()
+	for index in RELICS.size():
+		if index not in relics:
+			offers.append(index)
+	offers.shuffle()
+	%FirstRelic.text = RELICS[offers[0]]
+	%SecondRelic.visible = offers.size() > 1
+	if offers.size() > 1:
+		%SecondRelic.text = RELICS[offers[1]]
+	get_tree().paused = true
+	%Reward.show()
+	%FirstRelic.grab_focus()
+
+
+func choose_relic(slot: int) -> void:
+	if not %Reward.visible:
+		return
+	var id := offers[slot]
+	relics.append(id)
+	match id:
+		0: sword_damage = 2
+		1: nova_delay = 2.5
+		2: player.dash_recharge = 0.9
+		3: sword_delay = 0.2625
+	depth += 1
+	health = mini(3, health + 1)
+	%Reward.hide()
+	get_tree().paused = false
+	generate(RandomNumberGenerator.new())
