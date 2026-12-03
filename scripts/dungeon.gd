@@ -3,12 +3,27 @@ extends Node2D
 const WALL := Vector2i(2, 0)
 const BRAZIER := Vector2i(4, 1)
 const CHEST := Vector2i(19, 25)
+const OPEN_CHEST := Vector2i(21, 25)
+enum Weapon { SWORD, DAGGER, HAMMER }
+const WEAPON_NAMES := ["Меч", "Кинжал", "Молот"]
+const WEAPON_REGIONS := [Rect2(304, 8, 16, 18), Rect2(288, 9, 16, 15), Rect2(304, 38, 16, 26)]
+var weapons: Array[int] = [Weapon.SWORD]
+var equipped := Weapon.SWORD
+var chest_loot: Dictionary[Vector2i, int] = {}
+const FLASK := -1
+const KNIVES := -2
+const THROWING_KNIFE := preload("res://scenes/throwing_knife.tscn")
+const KNIFE_RANGE := 270.0
+var knife_count := 0
+var knives_in_flight: Array[ShapeCast2D] = []
+var has_flask := false
+var notice_time := 0.0
 const CRATE := Vector2i(18, 26)
 const COLUMN := Vector2i(5, 5)
 const MAP_SIZE := Vector2i(50, 29)
 const DOOR := preload("res://scenes/door.tscn")
 const ENEMY := preload("res://scenes/enemy.tscn")
-const RELICS := ["Точильный камень · +1 к урону меча", "Искра горнила · вихрь каждые 2,5 с", "Сапоги гонца · рывок каждые 0,9 с", "Руна стали · на 25% короче пауза между ударами"]
+const RELICS := ["Точильный камень · +1 к урону оружия", "Искра горнила · вихрь каждые 5,5 с", "Сапоги гонца · рывок каждые 0,9 с", "Руна стали · на 25% короче пауза между ударами"]
 var rooms: Array[Rect2i] = []
 var relics: Array[int] = []
 var offers: Array[int] = []
@@ -24,7 +39,7 @@ const DASH_SOUND := preload("res://assets/audio/dash.wav")
 var depth := 1
 var sword_damage := 1
 var sword_delay := 0.35
-var nova_delay := 4.0
+var nova_delay := 8.0
 const BOLT := preload("res://scenes/mage_bolt.tscn")
 const SWING_DURATION := 0.19
 const SWING_ARC := 0.85
@@ -43,6 +58,13 @@ const NOVA_RADIUS := 96.0
 
 var has_seal := false
 var health := 3
+const MAX_ARMOR := 2
+const ARMOR_DELAY := 7.0
+const ARMOR_CHARGE_TIME := 3.5
+var armor := MAX_ARMOR
+var armor_wait := 0.0
+var armor_charge := 0.0
+var armor_hit := false
 var nova_cooldown := 0.0
 var swing_angle := 0.0
 var swing_elapsed := SWING_DURATION
@@ -76,6 +98,12 @@ func _ready() -> void:
 
 func generate(rng: RandomNumberGenerator) -> void:
 	rooms.clear()
+	chest_loot.clear()
+	for knife in knives_in_flight:
+		knife.queue_free()
+	knives_in_flight.clear()
+	notice_time = 0.0
+	%LootNotice.hide()
 	for extra in $Enemies.get_children():
 		if extra.is_in_group(&"room_enemy"):
 			$Enemies.remove_child(extra)
@@ -143,6 +171,8 @@ func generate(rng: RandomNumberGenerator) -> void:
 	player.dash_cooldown = 0.0
 	player.dash_time = 0.0
 	$HUD/Abilities.show()
+	$HUD/GearPanel.show()
+	update_armor_display()
 	exit_gate.region_rect.position.x = 32
 	sword.hide()
 	update_hearts()
@@ -158,6 +188,10 @@ func generate(rng: RandomNumberGenerator) -> void:
 func _physics_process(delta: float) -> void:
 	if result.visible:
 		return
+	notice_time = maxf(0.0, notice_time - delta)
+	%LootNotice.visible = notice_time > 0.0
+	if Input.is_action_just_pressed(&"cycle_weapon") and weapons.size() > 1:
+		equip(weapons[(weapons.find(equipped) + 1) % weapons.size()])
 	update_combat(delta)
 	if health == 0:
 		finish_run("Рыцарь пал в подземелье")
@@ -182,6 +216,8 @@ func _physics_process(delta: float) -> void:
 			offer_relics()
 	elif near_gate:
 		objective.text = "Ворота заперты. Печать в восточном крыле"
+	elif interact_with_chest():
+		return
 	elif has_seal:
 		objective.text = "Печать у тебя. Иди к северным воротам"
 	elif skeleton.hp > 0 and player.global_position.distance_to(skeleton.global_position) < 145.0:
@@ -191,13 +227,16 @@ func _physics_process(delta: float) -> void:
 
 
 func update_combat(delta: float) -> void:
+	recharge_armor(delta)
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	hurt_cooldown = maxf(0.0, hurt_cooldown - delta)
 	nova_cooldown = maxf(0.0, nova_cooldown - delta)
 	var dash_label := cooldown_label(player.dash_cooldown)
 	var nova_label := cooldown_label(nova_cooldown)
 	$HUD/Abilities.text = "Shift · Рывок %s     Q · Вихрь %s" % [dash_label, nova_label]
-	player.sprite.modulate = Color.SALMON if hurt_cooldown > 0.65 else Color.WHITE
+	player.sprite.modulate = Color.WHITE
+	if hurt_cooldown > 0.65:
+		player.sprite.modulate = Color.SKY_BLUE if armor_hit else Color.SALMON
 	if hurt_cooldown > 0.0:
 		player.sprite.modulate.a = 0.65 + 0.2 * cos(hurt_cooldown * 32.0)
 	if player.dash_time > 0.0:
@@ -216,13 +255,16 @@ func update_combat(delta: float) -> void:
 		nova_feet = player.global_position
 		nova_hits.clear()
 		show_embers()
+	if knife_count > 0 and Input.is_action_just_pressed(&"throw_knife"):
+		throw_knife()
+	advance_knives(delta)
 	if slash:
 		play_sound(SWING_SOUND, -17)
 		attack_buffer = 0.0
 		swing_angle = player.facing.angle()
 		swing_elapsed = 0.0
 		swing_hits.clear()
-		attack_cooldown = sword_delay
+		attack_cooldown = sword_delay * [1.0, 0.75, 1.65][equipped]
 	sword.visible = swing_elapsed < SWING_DURATION
 	if sword.visible:
 		update_swing(delta)
@@ -259,7 +301,8 @@ func update_swing(delta: float) -> void:
 	var steps := maxi(1, ceili((end - start) / 0.12))
 	for sample in range(steps + 1):
 		var angle := lerpf(start, end, float(sample) / steps)
-		sword.position = Vector2(0, -12) + Vector2.from_angle(angle) * 22.0
+		var reach: float = [22.0, 17.0, 27.0][equipped]
+		sword.position = Vector2(0, -12) + Vector2.from_angle(angle) * reach
 		sword.rotation = angle + PI / 2.0
 		# The atlas is displayed at 2x. The blade shape already uses world pixels.
 		var strike := Transform2D(sword.global_rotation, sword.global_position)
@@ -271,7 +314,7 @@ func update_swing(delta: float) -> void:
 				swing_hits.append(enemy)
 				play_sound(HIT_SOUND, -12)
 				sparks(target.global_position, Color.WHEAT)
-				enemy.hit(sword_damage, player.global_position.direction_to(enemy.global_position))
+				enemy.hit(sword_damage + int(equipped == Weapon.HAMMER), player.global_position.direction_to(enemy.global_position))
 
 
 func cooldown_label(seconds: float) -> String:
@@ -282,7 +325,23 @@ func take_damage() -> void:
 	if hurt_cooldown > 0.0 or player.dash_time > 0.0:
 		return
 	hurt_cooldown = 0.85
+	armor_wait = ARMOR_DELAY
+	armor_charge = 0.0
+	armor_hit = armor > 0
+	if armor_hit:
+		armor -= 1
+		update_armor_display()
+		play_sound(HIT_SOUND, -10)
+		sparks(player.hurtbox.global_position, Color.SKY_BLUE)
+		return
+	update_armor_display()
 	health = maxi(0, health - 1)
+	if health == 0 and has_flask:
+		has_flask = false
+		health = 1
+		announce("Запасной эликсир спас рыцаря")
+		play_sound(CHIME, -12)
+		update_progress()
 	play_sound(HURT_SOUND, -9)
 	sparks(player.hurtbox.global_position, Color.SALMON)
 	update_hearts()
@@ -342,6 +401,57 @@ func spawn_bolt(origin: Vector2, direction: Vector2) -> void:
 	bolt.rotation = direction.angle()
 
 
+func throw_knife() -> void:
+	knife_count -= 1
+	update_progress()
+	var knife := THROWING_KNIFE.instantiate() as ShapeCast2D
+	add_child(knife)
+	knife.global_position = player.global_position
+	knife.rotation = knife_direction().angle()
+	knife.get_node("Sprite").global_position += Vector2(0, -14)
+	knife.get_node("Sprite").rotation = PI / 2
+	knife.set_meta(&"range_left", KNIFE_RANGE)
+	knives_in_flight.append(knife)
+	play_sound(SWING_SOUND, -14)
+
+
+func knife_direction() -> Vector2:
+	var direction: Vector2 = player.facing
+	var nearest_squared := KNIFE_RANGE * KNIFE_RANGE
+	for enemy in $Enemies.get_children():
+		if enemy.hp <= 0:
+			continue
+		var offset: Vector2 = enemy.global_position - player.global_position
+		var distance_squared := offset.length_squared()
+		if distance_squared <= nearest_squared and not offset.is_zero_approx() and enemy.sees(player.global_position):
+			nearest_squared = distance_squared
+			direction = offset.normalized()
+	return direction
+
+
+func advance_knives(delta: float) -> void:
+	for i in range(knives_in_flight.size() - 1, -1, -1):
+		var knife := knives_in_flight[i]
+		var remaining: float = knife.get_meta(&"range_left")
+		var step := minf(remaining, 460.0 * delta)
+		knife.target_position = Vector2.RIGHT * step
+		knife.force_shapecast_update()
+		if knife.is_colliding():
+			var target: Object = knife.get_collider(0)
+			if target is CharacterBody2D and target.hp > 0:
+				target.hit(1, Vector2.from_angle(knife.rotation))
+				target.recovery = 1.0
+				sparks(target.hurtbox.global_position, Color.WHEAT)
+				play_sound(HIT_SOUND, -12)
+		else:
+			knife.global_position = knife.to_global(knife.target_position)
+			if step < remaining:
+				knife.set_meta(&"range_left", remaining - step)
+				continue
+		knives_in_flight.remove_at(i)
+		knife.queue_free()
+
+
 func update_bolts(delta: float) -> void:
 	for bolt: ShapeCast2D in $Bolts.get_children():
 		bolt.target_position = Vector2.RIGHT * 200.0 * delta
@@ -363,12 +473,36 @@ func update_hearts() -> void:
 		heart.region_rect.position.x = 288 if heart.get_index() < health else 320
 
 
+func recharge_armor(delta: float) -> void:
+	if armor == MAX_ARMOR:
+		return
+	var waiting := minf(armor_wait, delta)
+	armor_wait -= waiting
+	armor_charge += delta - waiting
+	while armor_charge >= ARMOR_CHARGE_TIME and armor < MAX_ARMOR:
+		armor_charge -= ARMOR_CHARGE_TIME
+		armor += 1
+	if armor == MAX_ARMOR:
+		armor_charge = 0.0
+	update_armor_display()
+
+
+func update_armor_display() -> void:
+	%ArmorMeter.value = armor + armor_charge / ARMOR_CHARGE_TIME
+	%ArmorText.text = "Броня   %d/%d" % [armor, MAX_ARMOR]
+	if armor_wait > 0.0:
+		%ArmorText.text += "   ·   %d с" % ceili(armor_wait)
+	elif armor < MAX_ARMOR:
+		%ArmorText.text += "   ↑"
+
+
 func finish_run(message: String) -> void:
 	player.set_physics_process(false)
 	player.get_node("Knight").play(&"idle")
 	sword.hide()
 	objective.hide()
 	$HUD/Abilities.hide()
+	$HUD/GearPanel.hide()
 	%Title.text = "%s\nЭтаж %d из %d   ·   Побеждено врагов: %d" % [message, depth, FLOOR_NAMES.size(), kills]
 	result.show()
 	%Restart.grab_focus()
@@ -384,12 +518,25 @@ func build_row(interior: Rect2i, top: int, bottom: int, rng: RandomNumberGenerat
 	if rng.randf() < 0.75:
 		boundaries.append(interior.end.x - rng.randi_range(13, 17))
 	boundaries.append(interior.end.x)
+	var treasure_room: int = boundaries[rng.randi_range(0, boundaries.size() - 1)]
 
 	for right: int in boundaries:
 		rooms.append(Rect2i(left, top, right - left, bottom - top))
 		var prop_cell := Vector2i(rng.randi_range(left + 2, right - 3), top + 2)
 		var props := [CRATE, COLUMN, CHEST]
-		walls.set_cell(prop_cell, 0, props[rng.randi_range(0, props.size() - 1)])
+		var prop: Vector2i = CHEST if right == treasure_room else props[rng.randi_range(0, props.size() - 1)]
+		walls.set_cell(prop_cell, 0, prop)
+		if prop == CHEST:
+			# Each floor has an armory in the north and a supply chest in the south.
+			var loot := FLASK if right == treasure_room and top != interior.position.y else KNIVES
+			if right == treasure_room and top == interior.position.y:
+				var missing: Array[int] = []
+				for weapon in [Weapon.DAGGER, Weapon.HAMMER]:
+					if weapon not in weapons:
+						missing.append(weapon)
+				if not missing.is_empty():
+					loot = missing[rng.randi_range(0, missing.size() - 1)]
+			chest_loot[prop_cell] = loot
 		if right < interior.end.x:
 			var opening := rng.randi_range(top + 1, bottom - 3)
 			for y in range(top, bottom):
@@ -413,7 +560,7 @@ func populate_rooms(rng: RandomNumberGenerator) -> void:
 				var point := cell_center(cell)
 				if walls.get_cell_source_id(cell) == -1 and point.distance_to(player.global_position) > 250 and point.distance_to($Potion.position) > 48 and point.distance_to(seal.position) > 64:
 					candidates.append(cell)
-		var count := 2 if depth == 1 else rng.randi_range(depth, depth + 1)
+		var count := rng.randi_range(2, 3) if depth == 1 else rng.randi_range(depth + 1, depth + 2)
 		var has_mage := false
 		for resident in $Enemies.get_children():
 			if room.has_point(walls.local_to_map(walls.to_local(resident.position))):
@@ -443,7 +590,62 @@ func on_enemy_defeated() -> void:
 
 
 func update_progress() -> void:
+	var weapon_hint := WEAPON_NAMES[equipped] as String
+	if weapons.size() > 1:
+		weapon_hint += " [R]"
+	%WeaponName.text = weapon_hint
+	%WeaponIcon.region_rect = WEAPON_REGIONS[equipped]
+	%WeaponIcon.scale = Vector2.ONE * (1.5 if equipped == Weapon.HAMMER else 2.0)
+	%FlaskIcon.visible = has_flask
+	%KnifeStock.text = "F  ·  Ножи ×%d" % knife_count
+	%KnifeStock.visible = knife_count > 0
 	%Progress.text = "%d/%d   ·   %s   ·   Реликвии: %d" % [depth, FLOOR_NAMES.size(), FLOOR_NAMES[depth - 1], relics.size()]
+
+
+func interact_with_chest() -> bool:
+	for cell in chest_loot:
+		var point := cell_center(cell)
+		if player.global_position.distance_to(point) > 44:
+			continue
+		var loot: int = chest_loot[cell]
+		if loot == FLASK and has_flask:
+			loot = KNIVES
+		objective.text = "E — открыть сундук"
+		if Input.is_action_just_pressed(&"interact"):
+			chest_loot.erase(cell)
+			walls.set_cell(cell, 0, OPEN_CHEST)
+			if loot == FLASK:
+				has_flask = true
+				announce("Запасной эликсир защитит от смертельного удара")
+				update_progress()
+			elif loot == KNIVES:
+				knife_count += 2
+				announce("Два метательных ножа   ·   F — бросить")
+				update_progress()
+			else:
+				weapons.append(loot)
+				knife_count += 1
+				equip(loot)
+				announce("%s и метательный нож   ·   R — сменить оружие" % WEAPON_NAMES[loot])
+			play_sound(CHIME, -10)
+			sparks(point, Color.GOLD)
+		return true
+	return false
+
+
+func equip(weapon: Weapon) -> void:
+	equipped = weapon
+	swing_elapsed = SWING_DURATION
+	sword.hide()
+	sword.region_rect = WEAPON_REGIONS[weapon]
+	blade.size = [Vector2(12, 30), Vector2(8, 23), Vector2(16, 48)][weapon]
+	update_progress()
+
+
+func announce(message: String) -> void:
+	%LootNotice.text = message
+	notice_time = 2.4
+	%LootNotice.show()
 
 
 func offer_relics() -> void:
@@ -469,7 +671,7 @@ func choose_relic(slot: int) -> void:
 	relics.append(id)
 	match id:
 		0: sword_damage = 2
-		1: nova_delay = 2.5
+		1: nova_delay = 5.5
 		2: player.dash_recharge = 0.9
 		3: sword_delay = 0.2625
 	depth += 1

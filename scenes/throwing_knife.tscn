@@ -1,0 +1,17 @@
+[gd_scene format=3]
+
+[ext_resource type="Texture2D" path="res://assets/0x72/dungeon_tileset_ii/dungeon_tileset_ii.png" id="1"]
+
+[sub_resource type="CircleShape2D" id="Point"]
+radius = 4.0
+
+[node name="ThrowingKnife" type="ShapeCast2D"]
+enabled = false
+shape = SubResource("Point")
+collision_mask = 5
+
+[node name="Sprite" type="Sprite2D" parent="."]
+texture_filter = 1
+texture = ExtResource("1")
+region_enabled = true
+region_rect = Rect2(288, 9, 16, 15)
